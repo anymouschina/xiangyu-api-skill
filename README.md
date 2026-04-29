@@ -28,7 +28,7 @@ xiangyu-api-skill/
 ├── config.json.example      # 配置模板
 ├── scripts/
 │   └── call.mjs             # 统一 API 调用脚本
-└── assets/                  # 可选演示素材
+└── assets/                  # 可选演示素材与使用截图
 ```
 
 `config.json` 是本地配置文件，可能包含 API Key，不建议提交到仓库。
@@ -102,6 +102,23 @@ https://www.amazon.com/dp/ASIN
 
 触发商品详情页复刻、淘宝/天猫/小红书/亚马逊商品解析、电商素材提取等任务时，AI 应使用本 skill 的统一脚本，而不是绕过脚本直接请求后端接口。
 
+## 演示素材
+
+`assets/` 目录提供了可直接用于 README、Skill 演示和手动验收的图片：
+
+| 文件 | 用途 |
+| --- | --- |
+| `project.pic.jpg` | 在画布项目页进入个人主页的操作截图 |
+| `project1.pic.jpg` | 在个人主页创建并复制 API Key 的操作截图，截图中的 Key 已打码 |
+| `13681777465573_.pic_hd.jpg` | 复刻完成后的长图预览截图 |
+| `161777467802_.pic.jpg` | 带产品图 URL 和目标淘宝链接的对话示例截图 |
+| `181777468583_.pic.jpg` | 只提供目标淘宝链接与产品图 URL 的完整复刻指令示例截图 |
+| `191777469286_.pic.jpg` | 女装短袖 T 恤详情页模板素材示例 |
+| `201777469287_.pic.jpg` | 女装连衣裙详情页模板素材示例 |
+| `211777469287_.pic.jpg` | 女装活动/优惠详情页模板素材示例 |
+
+其中 `191777469286_.pic.jpg`、`201777469287_.pic.jpg`、`211777469287_.pic.jpg` 适合作为 `--productImageFile` 的本地商品图输入，用于验证“上传本地素材后生成复刻图”的完整流程。
+
 ## CLI 调用
 
 基础调用：
@@ -127,6 +144,15 @@ node scripts/call.mjs \
   --endpoint replica \
   --payload '{"url":"https://item.taobao.com/item.htm?id=...","imageGroup":"detail"}' \
   --productImageFile ./my-product.png
+```
+
+使用仓库内演示素材：
+
+```bash
+node scripts/call.mjs \
+  --endpoint replica \
+  --payload '{"url":"https://item.taobao.com/item.htm?id=...","imageGroup":"detail","maxImages":3}' \
+  --productImageFile ./assets/191777469286_.pic.jpg
 ```
 
 临时指定 API 配置：

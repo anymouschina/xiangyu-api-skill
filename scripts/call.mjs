@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -9,7 +10,20 @@ const defaultConfigPath = path.join(skillRoot, "config.json");
 
 const ENDPOINTS = {
   replica: { method: "POST", path: "/api/public/replica/item-detail", needsPayload: true, scope: "replica" },
+  image: { method: "POST", path: "/api/public/generate/image", needsPayload: true, scope: "image", generate: "image" },
+  video: { method: "POST", path: "/api/public/generate/video", needsPayload: true, scope: "video", generate: "video" },
+  "image-result": { method: "GET", path: "/api/public/generate/image/requests", needsRequestId: true, scope: "image" },
+  "video-result": { method: "GET", path: "/api/public/generate/video/requests", needsRequestId: true, scope: "video" },
+  "image-models": { method: "GET", path: "/api/public/generate/image/models", scope: "image" },
+  "video-models": { method: "GET", path: "/api/public/generate/video/models", scope: "video" },
 };
+
+const DEFAULT_TIMEOUT_SECONDS = { image: 600, video: 1800 };
+const DEFAULT_POLL_SECONDS = 5;
+const IN_PROGRESS = new Set(["submitting", "running"]);
+const EXIT_WAIT_TIMEOUT = 3;
+
+class ApiError extends Error {}
 
 function parseArgs(argv) {
   const out = {};
@@ -103,9 +117,22 @@ function printHelp() {
       "Xiangyu API caller",
       "",
       "Usage:",
-      "  --endpoint <replica>",
+      `  --endpoint <${Object.keys(ENDPOINTS).join("|")}>`,
       "  --payload '<json>'   |  --payloadFile <path>",
       "  --productImageFile <path>     repeatable, uploads local product image before replica",
+      "",
+      "Generation (image | video):",
+      "  --imageFile <path>            repeatable, uploads a local reference image into payload.urls",
+      "  --firstFrameFile <path>       video only, uploads a local image into payload.firstFrameUrl",
+      "  --lastFrameFile <path>        video only, uploads a local image into payload.lastFrameUrl",
+      "  --requestId <id>              idempotency key; reusing it returns the original task, never a new charge",
+      "  --wait                        poll until the task reaches a terminal status",
+      "  --timeoutSeconds <n>          wait limit, default image=600 video=1800; the task keeps running after it",
+      "  --pollSeconds <n>             poll interval, default 5",
+      "",
+      "Results (image-result | video-result):",
+      "  --requestId <id>              required; add --wait to poll",
+      "",
       "  --apiBaseUrl <url>   --apiKey <sk-xxx>   --config <path>",
       "",
     ].join("\n"),
@@ -129,6 +156,112 @@ async function uploadImageFile(apiBaseUrl, filePath) {
   const url = pickUploadUrl(apiBaseUrl, parsed);
   if (!url) throw new Error(`Upload succeeded but response has no usable URL: ${typeof parsed === "string" ? parsed : JSON.stringify(parsed)}`);
   return url;
+}
+
+async function callApi(apiBaseUrl, apiKey, endpoint, urlPath, payload, extraHeaders = {}) {
+  const headers = { Authorization: `Bearer ${apiKey}`, ...extraHeaders };
+  if (payload !== null) headers["Content-Type"] = "application/json";
+  const resp = await fetch(`${apiBaseUrl}${urlPath}`, {
+    method: endpoint.method,
+    headers,
+    body: payload !== null ? JSON.stringify(payload) : undefined,
+  });
+  const text = await resp.text();
+  let parsed;
+  try { parsed = text.trim() ? JSON.parse(text) : null; } catch { parsed = text; }
+  if (!resp.ok) {
+    throw new ApiError(`HTTP ${resp.status} ${resp.statusText}\n${typeof parsed === "string" ? parsed : JSON.stringify(parsed)}`);
+  }
+  if (parsed && typeof parsed === "object" && parsed.code !== undefined && parsed.code !== 200) {
+    throw new ApiError(`API error code=${parsed.code} msg=${parsed.msg || ""}`);
+  }
+  return parsed;
+}
+
+function positiveNumber(value, fallback, name) {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new ApiError(`${name} must be a positive number`);
+  return n;
+}
+
+async function attachGenerationFiles(apiBaseUrl, kind, payload, args) {
+  const files = collectMultiArgs(args, "imageFile");
+  if (files.length) {
+    const urls = Array.isArray(payload.urls) ? payload.urls.map((v) => String(v || "").trim()).filter(Boolean) : [];
+    for (const filePath of files) urls.push(await uploadImageFile(apiBaseUrl, filePath));
+    payload.urls = urls;
+  }
+  for (const [flag, field] of [["firstFrameFile", "firstFrameUrl"], ["lastFrameFile", "lastFrameUrl"]]) {
+    if (typeof args[flag] !== "string") continue;
+    if (kind !== "video") throw new ApiError(`--${flag} is only supported by the video endpoint`);
+    payload[field] = await uploadImageFile(apiBaseUrl, args[flag]);
+  }
+}
+
+function printResult(parsed) {
+  process.stdout.write((typeof parsed === "string" ? parsed : JSON.stringify(parsed, null, 2)) + "\n");
+}
+
+function resultCommand(kind, requestId) {
+  return `--endpoint ${kind}-result --requestId ${requestId}`;
+}
+
+// Polling only reads task state. A failed read says nothing about the generation, so transient
+// network and gateway errors keep polling; API errors such as a revoked key are surfaced at once.
+async function waitForResult(apiBaseUrl, apiKey, kind, requestId, args) {
+  const timeoutMs = positiveNumber(args.timeoutSeconds, DEFAULT_TIMEOUT_SECONDS[kind], "--timeoutSeconds") * 1000;
+  const pollMs = positiveNumber(args.pollSeconds, DEFAULT_POLL_SECONDS, "--pollSeconds") * 1000;
+  const endpoint = ENDPOINTS[`${kind}-result`];
+  const urlPath = `${endpoint.path}/${encodeURIComponent(requestId)}`;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const parsed = await callApi(apiBaseUrl, apiKey, endpoint, urlPath, null);
+      if (!IN_PROGRESS.has(parsed?.data?.status)) return parsed;
+    } catch (err) {
+      const transient = !(err instanceof ApiError) || /^HTTP 5\d\d/.test(err.message);
+      if (!transient) throw err;
+      process.stderr.write(`poll failed, will retry: ${String(err.message || err).split("\n")[0]}\n`);
+    }
+    if (Date.now() + pollMs > deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+function exitForGenerationState(parsed) {
+  const state = parsed?.data;
+  if (state?.status === "failed") {
+    process.stderr.write(`Generation failed: ${state.error || "unknown error"}\n`);
+    process.exit(1);
+  }
+  if (state?.status === "unknown") {
+    process.stderr.write(`Generation outcome unknown, it may have been charged. Do not resubmit before checking the bill. ${state.error || ""}\n`);
+    process.exit(1);
+  }
+}
+
+async function runGeneration(apiBaseUrl, apiKey, endpoint, payload, args) {
+  const kind = endpoint.generate;
+  await attachGenerationFiles(apiBaseUrl, kind, payload, args);
+  const requestId = typeof args.requestId === "string" ? args.requestId : `xy_${randomUUID().replaceAll("-", "")}`;
+  // Written before the call, so a lost response can be recovered without a second charge.
+  process.stderr.write(`requestId=${requestId}\n`);
+  const submitted = await callApi(apiBaseUrl, apiKey, endpoint, endpoint.path, payload, { "Idempotency-Key": requestId });
+  await finishGeneration(apiBaseUrl, apiKey, kind, requestId, submitted, args);
+}
+
+async function finishGeneration(apiBaseUrl, apiKey, kind, requestId, current, args) {
+  let parsed = current;
+  if (args.wait && (!parsed || IN_PROGRESS.has(parsed?.data?.status))) {
+    parsed = await waitForResult(apiBaseUrl, apiKey, kind, requestId, args);
+    if (!parsed) {
+      process.stderr.write(`Timed out waiting. The task is still running and must not be resubmitted. Check it with: ${resultCommand(kind, requestId)}\n`);
+      process.exit(EXIT_WAIT_TIMEOUT);
+    }
+  }
+  printResult(parsed);
+  exitForGenerationState(parsed);
 }
 
 async function main() {
@@ -175,33 +308,28 @@ async function main() {
     }
   }
 
-  const url = `${apiBaseUrl}${endpoint.path}`;
-  const headers = { Authorization: `Bearer ${apiKey}` };
-  if (payload !== null) headers["Content-Type"] = "application/json";
-
-  const resp = await fetch(url, {
-    method: endpoint.method,
-    headers,
-    body: payload !== null ? JSON.stringify(payload) : undefined,
-  });
-  const text = await resp.text();
-  let parsed;
-  try { parsed = text.trim() ? JSON.parse(text) : null; } catch { parsed = text; }
-
-  if (!resp.ok) {
-    process.stderr.write(`HTTP ${resp.status} ${resp.statusText}\n`);
-    process.stderr.write((typeof parsed === "string" ? parsed : JSON.stringify(parsed)) + "\n");
-    process.exit(1);
-  }
-  if (parsed && typeof parsed === "object" && parsed.code !== undefined && parsed.code !== 200) {
-    process.stderr.write(`API error code=${parsed.code} msg=${parsed.msg || ""}\n`);
-    process.exit(1);
+  if (endpoint.generate) {
+    await runGeneration(apiBaseUrl, apiKey, endpoint, payload, args);
+    return;
   }
 
-  process.stdout.write((typeof parsed === "string" ? parsed : JSON.stringify(parsed, null, 2)) + "\n");
+  if (endpoint.needsRequestId) {
+    const requestId = typeof args.requestId === "string" ? args.requestId.trim() : "";
+    if (!requestId) { process.stderr.write(`endpoint=${endpointKey} requires --requestId\n`); process.exit(2); }
+    const kind = endpoint.scope;
+    if (args.wait) {
+      await finishGeneration(apiBaseUrl, apiKey, kind, requestId, null, args);
+      return;
+    }
+    const parsed = await callApi(apiBaseUrl, apiKey, endpoint, `${endpoint.path}/${encodeURIComponent(requestId)}`, null);
+    await finishGeneration(apiBaseUrl, apiKey, kind, requestId, parsed, args);
+    return;
+  }
+
+  printResult(await callApi(apiBaseUrl, apiKey, endpoint, endpoint.path, payload));
 }
 
 main().catch(err => {
-  process.stderr.write(String(err?.stack || err) + "\n");
+  process.stderr.write((err instanceof ApiError ? err.message : String(err?.stack || err)) + "\n");
   process.exit(1);
 });

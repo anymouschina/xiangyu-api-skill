@@ -1,6 +1,6 @@
 # Xiangyu API Skill
 
-电商 API Skill 包。安装到支持 Skill/Agent 扩展的 AI 应用后，AI 可以通过统一脚本调用开放 API，完成商品详情页解析、商品素材提取与详情页复刻。
+电商 API Skill 包。安装到支持 Skill/Agent 扩展的 AI 应用后，AI 可以通过统一脚本调用开放 API，完成商品详情页解析、商品素材提取、详情页复刻、图片生成与视频生成。
 
 ## 能力范围
 
@@ -10,6 +10,8 @@
 - 上传本地商品图并作为用户自有商品素材
 - 基于目标商品模板图生成复刻图
 - 返回 `replicaImages`、`templateImages`、`detailImages`、`mainImages` 等结构化结果
+- 文生图、参考图生图
+- 文生视频、首尾帧或参考图生视频
 - 统一管理 API Base URL、API Key、鉴权与错误语义
 
 适合用于：
@@ -18,6 +20,7 @@
 - 商品图素材采集
 - 商品主图/详情图生成工作流
 - AI Agent 电商自动化链路
+- 商品宣传图、短视频素材生成
 
 ## 项目结构
 
@@ -169,9 +172,98 @@ node scripts/call.mjs \
 
 当前开放 endpoint：
 
-| endpoint | method | path | 用途 |
-| --- | --- | --- | --- |
-| `replica` | `POST` | `/api/public/replica/item-detail` | 商品详情页解析与复刻 |
+| endpoint | method | path | API Key 范围 | 用途 |
+| --- | --- | --- | --- | --- |
+| `replica` | `POST` | `/api/public/replica/item-detail` | `replica` | 商品详情页解析与复刻 |
+| `image` | `POST` | `/api/public/generate/image` | `image` | 提交图片生成 |
+| `video` | `POST` | `/api/public/generate/video` | `video` | 提交视频生成 |
+| `image-result` | `GET` | `/api/public/generate/image/requests/<requestId>` | `image` | 查询图片生成结果 |
+| `video-result` | `GET` | `/api/public/generate/video/requests/<requestId>` | `video` | 查询视频生成结果 |
+| `image-models` | `GET` | `/api/public/generate/image/models` | `image` | 查询可用图片模型 |
+| `video-models` | `GET` | `/api/public/generate/video/models` | `video` | 查询可用视频模型 |
+
+使用生图、生视频前，请在控制台编辑 API Key，勾选“图片生成”“视频生成”，或把范围设为“全部”。
+
+## 生图与生视频
+
+先查询可用模型，`model` 使用返回的 `id`：
+
+```bash
+node scripts/call.mjs --endpoint image-models
+node scripts/call.mjs --endpoint video-models
+```
+
+生成图片并等待结果：
+
+```bash
+node scripts/call.mjs \
+  --endpoint image \
+  --payload '{"model":"<模型 id>","prompt":"白色背景上的陶瓷咖啡杯","n":1}' \
+  --wait
+```
+
+使用本地参考图：
+
+```bash
+node scripts/call.mjs \
+  --endpoint image \
+  --payload '{"model":"<模型 id>","prompt":"换成木质桌面背景"}' \
+  --imageFile ./assets/191777469286_.pic.jpg \
+  --wait
+```
+
+用本地首帧图生成视频：
+
+```bash
+node scripts/call.mjs \
+  --endpoint video \
+  --payload '{"model":"<模型 id>","prompt":"镜头缓慢推近","duration":5,"resolution":"720p","aspect_ratio":"16:9"}' \
+  --firstFrameFile ./first.png \
+  --wait
+```
+
+只提交不等待，稍后查询：
+
+```bash
+node scripts/call.mjs --endpoint video --payload '{"model":"<模型 id>","prompt":"镜头缓慢推近"}'
+# stderr 会输出 requestId=xy_...
+node scripts/call.mjs --endpoint video-result --requestId xy_... --wait
+```
+
+常用参数：
+
+| 参数 | 适用 | 说明 |
+| --- | --- | --- |
+| `--wait` | 提交、查询 | 轮询到任务结束 |
+| `--requestId` | 提交、查询 | 幂等键。相同内容重复提交返回原任务，不会重复扣费 |
+| `--timeoutSeconds` | `--wait` | 等待上限，默认生图 600 秒、生视频 1800 秒。超时后任务仍在运行 |
+| `--pollSeconds` | `--wait` | 轮询间隔，默认 5 秒 |
+| `--imageFile` | `image`、`video` | 本地参考图，可重复，写入 `urls` |
+| `--firstFrameFile` / `--lastFrameFile` | `video` | 本地首帧、尾帧图 |
+
+成功结果：
+
+```json
+{
+  "code": 200,
+  "data": {
+    "request_id": "xy_...",
+    "kind": "image",
+    "status": "succeeded",
+    "assets": [{ "type": "image", "url": "https://..." }],
+    "quoted_credits": 20
+  }
+}
+```
+
+`status` 可能是 `submitting`、`running`、`succeeded`、`failed`、`unknown`。`unknown` 表示结果未知且可能已产生费用，请先核对账单，不要直接重新提交。
+
+计费规则：
+
+- 按模型价格从 API Key 绑定的团队钱包扣费，失败时释放预占的积分
+- 同时按实际价格占用 API Key 配额，配额不足时不会发起生成
+- 失败任务的配额在提交失败或查询到失败时退回；结果未知或从未查询到失败的任务不退回，可在控制台重置用量
+- 查询结果不扣费，配额用尽时也可以查询
 
 ## 请求参数
 
@@ -266,7 +358,8 @@ node scripts/call.mjs \
 | --- | --- | --- |
 | `code=332` | 缺少 Authorization 头 | 检查 `apiKey` 是否配置 |
 | `code=333` | API Key 无效、禁用或过期 | 检查并重新创建 Key |
-| `code=403` | 权限不足或配额不足 | 检查 Key 权限范围或配额 |
+| `code=403` | 权限不足或配额不足 | 检查 Key 权限范围（`replica`、`image`、`video`）或配额 |
+| `code=310` | 参数错误 | 查看 `msg`，通常是模型未启用、张数超限或 `requestId` 无效 |
 | `code=300` | 业务错误 | 查看 `msg`，通常是链接无法解析、上游失败或余额不足 |
 
 ## 安全建议

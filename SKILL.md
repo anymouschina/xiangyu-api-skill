@@ -1,6 +1,6 @@
 ---
 name: xiangyu-api
-description: 像域平台对外 API 唯一 skill。当 AI 需要调用本平台的能力（一期：一键复刻淘宝/天猫/小红书/亚马逊商品详情页，提取标题/价格/详情图/主图），都必须使用这个 skill。触发词：复刻详情页、抓淘宝商品、解析小红书商品图、淘宝详情页提取、xiaohongshu 商品图、amazon 商品图、亚马逊详情页、像域平台 API。本 skill 通过同目录 config.json 配置 apiBaseUrl + apiKey（sk-xxx）并通过 scripts/call.mjs 统一发起请求。
+description: 像域平台对外 API 唯一 skill。当 AI 需要调用本平台的能力（一键复刻淘宝/天猫/小红书/亚马逊商品详情页，提取标题/价格/详情图/主图；文生图、参考图生图；文生视频、图生视频），都必须使用这个 skill。触发词：复刻详情页、抓淘宝商品、解析小红书商品图、淘宝详情页提取、xiaohongshu 商品图、amazon 商品图、亚马逊详情页、生图、生成图片、文生图、图生图、生视频、生成视频、文生视频、图生视频、像域平台 API。本 skill 通过同目录 config.json 配置 apiBaseUrl + apiKey（sk-xxx）并通过 scripts/call.mjs 统一发起请求。
 ---
 # 像域平台 API（Xiangyu API）
 
@@ -11,6 +11,8 @@ description: 像域平台对外 API 唯一 skill。当 AI 需要调用本平台�
 涉及以下任一场景时只能使用本 skill：
 
 - 一键复刻商品详情页（淘宝、天猫、小红书、亚马逊）
+- 生成图片（文生图、参考图生图）
+- 生成视频（文生视频、首尾帧或参考图生视频）
 
 禁止：
 
@@ -52,11 +54,112 @@ node agents-cli/skills/xiangyu-api/scripts/call.mjs \
 - `--productImageFile /abs/path.png`：可重复传；脚本会先调用像域 `/api/upload/image` 上传到 OSS，再把返回 URL 自动追加到 `productImageUrls`
 - `--apiBaseUrl <url>` `--apiKey <sk>` `--config <path>`
 
-## Endpoint 列表（一期）
+## Endpoint 列表
 
-| endpoint    | method | path                                | 必填 payload            |
-| ----------- | ------ | ----------------------------------- | ----------------------- |
-| `replica` | POST   | `/api/public/replica/item-detail` | `{ url, imageGroup }`，可选 `productImageUrls` |
+| endpoint       | method | path                                          | 范围      | 必填                                           |
+| -------------- | ------ | --------------------------------------------- | --------- | ---------------------------------------------- |
+| `replica`      | POST   | `/api/public/replica/item-detail`             | `replica` | `{ url, imageGroup }`，可选 `productImageUrls` |
+| `image`        | POST   | `/api/public/generate/image`                  | `image`   | `{ model, prompt }`                            |
+| `video`        | POST   | `/api/public/generate/video`                  | `video`   | `{ model, prompt }`                            |
+| `image-result` | GET    | `/api/public/generate/image/requests/<id>`    | `image`   | `--requestId`                                  |
+| `video-result` | GET    | `/api/public/generate/video/requests/<id>`    | `video`   | `--requestId`                                  |
+| `image-models` | GET    | `/api/public/generate/image/models`           | `image`   | 无                                             |
+| `video-models` | GET    | `/api/public/generate/video/models`           | `video`   | 无                                             |
+
+## 生图与生视频
+
+先用 `image-models` / `video-models` 查可用模型，`model` 必须取返回的 `id`，不要猜。可选参数和价格也以返回的 `pricing`、`options`、`capabilities` 为准。
+
+```bash
+# 查模型
+node agents-cli/skills/xiangyu-api/scripts/call.mjs --endpoint image-models
+
+# 文生图并等待结果
+node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+  --endpoint image \
+  --payload '{"model":"<模型 id>","prompt":"白色背景上的陶瓷咖啡杯","size":"1:1","n":1}' \
+  --wait
+
+# 本地参考图生图：自动上传并写入 urls
+node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+  --endpoint image \
+  --payload '{"model":"<模型 id>","prompt":"换成木质桌面背景"}' \
+  --imageFile ./product.png \
+  --wait
+
+# 首帧图生视频：自动上传并写入 firstFrameUrl
+node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+  --endpoint video \
+  --payload '{"model":"<模型 id>","prompt":"镜头缓慢推近","duration":5,"resolution":"720p","aspect_ratio":"16:9"}' \
+  --firstFrameFile ./first.png \
+  --wait
+```
+
+CLI 参数：
+
+- `--wait`：轮询到任务结束。不加时只提交，立即返回 `running`
+- `--requestId <id>`：幂等键，匹配 `[A-Za-z0-9_-]{16,100}`。不传时脚本自动生成，并在提交前输出到 stderr（`requestId=...`）
+- `--timeoutSeconds <n>`：等待上限，默认生图 600、生视频 1800。超时只是停止等待，任务仍在运行
+- `--pollSeconds <n>`：轮询间隔，默认 5
+- `--imageFile <path>`：可重复，本地参考图，写入 `urls`
+- `--firstFrameFile <path>` / `--lastFrameFile <path>`：仅视频，本地首帧/尾帧图
+
+### `image` 入参
+
+- `model`、`prompt`：必填
+- `urls`：参考图 URL 列表
+- `size`：比例或像素尺寸，取值以模型参数为准
+- `quality`、`image_size`、`resolution`：清晰度档位，取值以模型参数为准
+- `n`：张数，1 到 4
+- `seed`：随机种子
+
+### `video` 入参
+
+- `model`、`prompt`：必填
+- `duration`：时长（秒）
+- `resolution`：如 `720p`、`1080p`
+- `aspect_ratio`：如 `16:9`
+- `firstFrameUrl`、`lastFrameUrl`：首帧、尾帧图 URL
+- `urls`：参考图 URL 列表
+- `videoUrls`、`audioUrls`：参考视频、音频 URL 列表
+
+其他模型参数会原样透传。`user_id`、`org_id`、`credits` 等身份和计费字段会被忽略，扣费团队固定为 Key 绑定的团队。
+
+### 生成结果
+
+```json
+{
+  "code": 200,
+  "data": {
+    "request_id": "xy_...",
+    "kind": "image",
+    "model": "...",
+    "status": "succeeded",
+    "assets": [{ "type": "image", "url": "https://..." }],
+    "quoted_credits": 20
+  }
+}
+```
+
+`status` 的含义：
+
+| status                  | 含义                       | 处理                                   |
+| ----------------------- | -------------------------- | -------------------------------------- |
+| `submitting`、`running` | 进行中                     | 继续查询，不要重新提交                 |
+| `succeeded`             | 成功，文件在 `assets`      | 把 URL 交给用户                        |
+| `failed`                | 失败，原因在 `error`       | 原样告知用户，由用户决定是否重新生成   |
+| `unknown`               | 结果未知，可能已产生费用   | 告知用户先核对账单，不要自动重新提交   |
+
+生成请求不是幂等操作，每次新的 `requestId` 都可能产生费用：
+
+- `--wait` 超时（退出码 3）或连接中断时，用同一个 `requestId` 查询，不要重新提交：`--endpoint image-result --requestId <id> --wait`
+- 查询结果不扣费，配额用尽时也可以查询
+
+### 生成计费
+
+- 按模型价格从 Key 绑定的团队钱包扣费：提交时预占，成功时实扣，失败时释放
+- 同时按实际价格占用 Key 配额，并返回在 `quoted_credits`。配额不足时不会发起生成
+- 失败任务的配额在提交失败或查询到失败时退回；结果为 `unknown` 或从未查询到失败的任务不退回
 
 ### `replica` 入参
 
@@ -114,11 +217,12 @@ node agents-cli/skills/xiangyu-api/scripts/call.mjs \
 
 ## 失败语义
 
-接到非 200 一律按字面意思 surface，**不重试、不降级、不切换 endpoint**。常见错误：
+接到非 200 一律按字面意思 surface，**不重试、不降级、不切换 endpoint、不换模型**。`--wait` 对查询请求的网络错误和 5xx 会继续轮询，这不是重新提交。脚本退出码：`0` 成功或已受理，`1` 失败或结果未知，`2` 参数错误，`3` 等待超时。常见错误：
 
 - `code=332`：缺 Authorization 头
 - `code=333`：SK 无效 / 已禁用 / 已过期
-- `code=403`：SK 范围不含 replica，或 SK 配额已用尽
+- `code=403`：SK 范围不含当前能力（`replica` / `image` / `video`），或 SK 配额已用尽
+- `code=310`：参数错误（模型未启用、张数超限、`requestId` 无效或已被不同内容使用等）
 - `code=300`：业务错误（链接无法解析、上游失败、主账号余额不足等），`msg` 字段写明原因
 
 ## 失败排查
@@ -127,6 +231,6 @@ node agents-cli/skills/xiangyu-api/scripts/call.mjs \
 | ------------ | ------------------------------------------------------------------------------------ |
 | 332          | `config.json` 是否填了 `apiKey`，是否真的发出了 `Authorization: Bearer sk-xxx` |
 | 333          | portal 上看 key 是否启用、未过期                                                     |
-| 403 + 范围   | portal 编辑 key，把 `replica` 加入范围或改成"全部"                                 |
+| 403 + 范围   | portal 编辑 key，把提示的范围（`replica` / `image` / `video`）加入或改成"全部"     |
 | 403 + 配额   | portal 编辑 key 提额度，或"重置用量"                                                 |
 | 300 余额不足 | 主账号充值积分                                                                       |

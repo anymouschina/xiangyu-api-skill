@@ -18,6 +18,7 @@ const ENDPOINTS = {
   "video-models": { method: "GET", path: "/api/public/generate/video/models", scope: "video" },
 };
 
+const DEFAULT_API_BASE_URL = "https://lluban.com";
 const DEFAULT_TIMEOUT_SECONDS = { image: 600, video: 1800 };
 const DEFAULT_POLL_SECONDS = 5;
 const IN_PROGRESS = new Set(["submitting", "running"]);
@@ -276,7 +277,7 @@ async function main() {
   }
 
   const cfg = readConfig(args.config);
-  const apiBaseUrl = normalizeBaseUrl(args.apiBaseUrl || cfg.apiBaseUrl || process.env.XIANGYU_API_BASE_URL || "");
+  const apiBaseUrl = normalizeBaseUrl(args.apiBaseUrl || cfg.apiBaseUrl || process.env.XIANGYU_API_BASE_URL || DEFAULT_API_BASE_URL);
   const apiKey = String(args.apiKey || cfg.apiKey || process.env.XIANGYU_API_KEY || "").trim();
   if (!apiBaseUrl) { process.stderr.write("Missing apiBaseUrl\n"); process.exit(2); }
   if (!apiKey) { process.stderr.write("Missing apiKey\n"); process.exit(2); }

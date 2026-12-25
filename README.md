@@ -61,7 +61,7 @@ cp config.json.example config.json
 
 ```json
 {
-  "apiBaseUrl": "https://your-api-host",
+  "apiBaseUrl": "https://lluban.com",
   "apiKey": "your-api-key"
 }
 ```
@@ -70,13 +70,13 @@ cp config.json.example config.json
 
 | 字段 | 说明 |
 | --- | --- |
-| `apiBaseUrl` | API 地址，不要以 `/` 结尾 |
+| `apiBaseUrl` | API 地址，默认 `https://lluban.com`，不要以 `/` 结尾 |
 | `apiKey` | 控制台或服务方提供的 API Key |
 
 也可以通过环境变量配置：
 
 ```bash
-export XIANGYU_API_BASE_URL="https://your-api-host"
+export XIANGYU_API_BASE_URL="https://lluban.com"
 export XIANGYU_API_KEY="your-api-key"
 ```
 

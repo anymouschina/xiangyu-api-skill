@@ -26,14 +26,14 @@ description: 像域平台对外 API 唯一 skill。当 AI 需要调用本平台�
 
 ```json
 {
-  "apiBaseUrl": "https://your-host",
+  "apiBaseUrl": "https://lluban.com",
   "apiKey": "sk-xxxxxxxx"
 }
 ```
 
 字段：
 
-- `apiBaseUrl`：像域前台 API 域名，无尾部斜杠
+- `apiBaseUrl`：像域前台 API 域名，默认 `https://lluban.com`，无尾部斜杠
 - `apiKey`：portal "API Keys" 页面创建的 sk-xxx
 
 优先级：CLI 参数 > config.json > 环境变量。缺任一必需字段直接失败。
@@ -43,7 +43,7 @@ description: 像域平台对外 API 唯一 skill。当 AI 需要调用本平台�
 统一脚本：
 
 ```bash
-node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+node scripts/call.mjs \
   --endpoint replica \
   --payload '{"url":"https://item.taobao.com/item.htm?id=...","imageGroup":"detail"}'
 ```
@@ -72,23 +72,23 @@ node agents-cli/skills/xiangyu-api/scripts/call.mjs \
 
 ```bash
 # 查模型
-node agents-cli/skills/xiangyu-api/scripts/call.mjs --endpoint image-models
+node scripts/call.mjs --endpoint image-models
 
 # 文生图并等待结果
-node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+node scripts/call.mjs \
   --endpoint image \
   --payload '{"model":"<模型 id>","prompt":"白色背景上的陶瓷咖啡杯","size":"1:1","n":1}' \
   --wait
 
 # 本地参考图生图：自动上传并写入 urls
-node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+node scripts/call.mjs \
   --endpoint image \
   --payload '{"model":"<模型 id>","prompt":"换成木质桌面背景"}' \
   --imageFile ./product.png \
   --wait
 
 # 首帧图生视频：自动上传并写入 firstFrameUrl
-node agents-cli/skills/xiangyu-api/scripts/call.mjs \
+node scripts/call.mjs \
   --endpoint video \
   --payload '{"model":"<模型 id>","prompt":"镜头缓慢推近","duration":5,"resolution":"720p","aspect_ratio":"16:9"}' \
   --firstFrameFile ./first.png \
